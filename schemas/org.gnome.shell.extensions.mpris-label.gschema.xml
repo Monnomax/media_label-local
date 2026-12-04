@@ -66,6 +66,15 @@
 			<default>5</default>
 		</key>
 
+		<key name="preview-auto-hide-cursor" type="b">
+			<default>false</default>
+		</key>
+
+		<key name="preview-cursor-hide-delay" type="i">
+			<range min="100" max="3000" />
+			<default>1000</default>
+		</key>
+
 		<key name="marquee-speed" type="i">
 			<default>60</default>
 		</key>

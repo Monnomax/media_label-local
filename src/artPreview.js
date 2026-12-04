@@ -53,7 +53,13 @@ export const ArtPreview = GObject.registerClass(
             this._backdropBlurEffect = new Shell.BlurEffect({
                 brightness: 1.0,
                 radius: this._settings
-                    ? Math.max(0, Math.min(100, this._settings.get_int("preview-blur-radius")))
+                    ? Math.max(
+                          0,
+                          Math.min(
+                              100,
+                              this._settings.get_int("preview-blur-radius"),
+                          ),
+                      )
                     : 30,
                 mode: Shell.BlurMode.BACKGROUND,
             });
@@ -63,23 +69,19 @@ export const ArtPreview = GObject.registerClass(
             );
             Main.uiGroup.insert_child_below(this._backdropBlurLayer, this);
 
-            // MEDIA_LABEL_ALT_OVERVIEW_BLUR_LISTENER
             this._previewBlurRadiusChangedId = this._settings
-                ? this._settings.connect(
-                      "changed::preview-blur-radius",
-                      () => {
-                          if (!this._backdropBlurEffect) return;
-                          this._backdropBlurEffect.radius = Math.max(
-                              0,
-                              Math.min(
-                                  100,
-                                  this._settings.get_int("preview-blur-radius"),
-                              ),
-                          );
-                          this._backdropBlurEffect.queue_repaint();
-                          this._backdropBlurLayer?.queue_redraw();
-                      },
-                  )
+                ? this._settings.connect("changed::preview-blur-radius", () => {
+                      if (!this._backdropBlurEffect) return;
+                      this._backdropBlurEffect.radius = Math.max(
+                          0,
+                          Math.min(
+                              100,
+                              this._settings.get_int("preview-blur-radius"),
+                          ),
+                      );
+                      this._backdropBlurEffect.queue_repaint();
+                      this._backdropBlurLayer?.queue_redraw();
+                  })
                 : 0;
 
             this.add_constraint(
@@ -159,7 +161,9 @@ export const ArtPreview = GObject.registerClass(
                         Math.min(
                             100,
                             this._settings
-                                ? this._settings.get_int("preview-grain-strength")
+                                ? this._settings.get_int(
+                                      "preview-grain-strength",
+                                  )
                                 : 24,
                         ),
                     );
@@ -192,7 +196,6 @@ export const ArtPreview = GObject.registerClass(
                 }
             });
             this.add_child(this._grainLayer);
-            // MEDIA_LABEL_ALT_OVERVIEW_GRAIN_LISTENER
             this._previewGrainStrengthChangedId = this._settings
                 ? this._settings.connect(
                       "changed::preview-grain-strength",
@@ -263,6 +266,44 @@ export const ArtPreview = GObject.registerClass(
                 );
             }
 
+            this._panelBoxActor = Main.layoutManager?.panelBox ?? null;
+            this._panelBoxDesiredVisible = Boolean(
+                this._panelBoxActor?.visible,
+            );
+            this._panelBoxVisibilityGuardId = 0;
+            this._panelBoxGuardChanging = false;
+
+            if (this._panelBoxActor) {
+                this._panelBoxVisibilityGuardId = this._panelBoxActor.connect(
+                    "notify::visible",
+                    () => {
+                        if (this._panelBoxGuardChanging) return;
+
+                        this._panelBoxDesiredVisible = Boolean(
+                            this._panelBoxActor.visible,
+                        );
+
+                        if (this._panelBoxDesiredVisible) {
+                            this._panelBoxGuardChanging = true;
+                            try {
+                                this._panelBoxActor.hide();
+                            } finally {
+                                this._panelBoxGuardChanging = false;
+                            }
+                        }
+                    },
+                );
+
+                this._panelBoxGuardChanging = true;
+                try {
+                    this._panelBoxActor.hide();
+                } finally {
+                    this._panelBoxGuardChanging = false;
+                }
+            }
+
+            this._initCursorAutoHide();
+
             const animData = this._getAnimationData();
 
             this.opacity = 0;
@@ -280,6 +321,185 @@ export const ArtPreview = GObject.registerClass(
             });
         }
 
+        _initCursorAutoHide() {
+            if (!this._settings) return;
+
+            try {
+                this._cursorTracker = global.backend.get_cursor_tracker();
+                this._cursorSeat = global.stage.context
+                    .get_backend()
+                    .get_default_seat();
+
+                if (!this._cursorTracker || !this._cursorSeat) return;
+
+                this._cursorPositionChangedId = this._cursorTracker.connect(
+                    "position-invalidated",
+                    () => this._onCursorActivity(),
+                );
+
+                this._cursorAutoHideChangedId = this._settings.connect(
+                    "changed::preview-auto-hide-cursor",
+                    () => this._syncCursorAutoHide(),
+                );
+
+                this._cursorHideDelayChangedId = this._settings.connect(
+                    "changed::preview-cursor-hide-delay",
+                    () => {
+                        if (!this._cursorVisibilityInhibitedByPreview)
+                            this._scheduleCursorHide();
+                    },
+                );
+
+                this._syncCursorAutoHide();
+            } catch (error) {
+                logError(
+                    error,
+                    "Media Label: не вдалося ініціалізувати автоматичне приховування курсора",
+                );
+                this._cleanupCursorAutoHide();
+            }
+        }
+
+        _syncCursorAutoHide() {
+            if (this._closing || !this._settings) return;
+
+            if (!this._settings.get_boolean("preview-auto-hide-cursor")) {
+                this._clearCursorHideTimeout();
+                this._restoreCursor();
+                return;
+            }
+
+            this._scheduleCursorHide();
+        }
+
+        _scheduleCursorHide() {
+            this._clearCursorHideTimeout();
+
+            if (
+                this._closing ||
+                !this._settings ||
+                !this._cursorTracker ||
+                !this._settings.get_boolean("preview-auto-hide-cursor") ||
+                this._cursorVisibilityInhibitedByPreview
+            ) {
+                return;
+            }
+
+            const delay = Math.max(
+                100,
+                Math.min(
+                    3000,
+                    this._settings.get_int("preview-cursor-hide-delay"),
+                ),
+            );
+
+            this._cursorHideTimeoutId = GLib.timeout_add(
+                GLib.PRIORITY_DEFAULT,
+                delay,
+                () => {
+                    this._cursorHideTimeoutId = null;
+                    this._hideCursor();
+                    return GLib.SOURCE_REMOVE;
+                },
+            );
+        }
+
+        _clearCursorHideTimeout() {
+            if (
+                this._cursorHideTimeoutId !== null &&
+                this._cursorHideTimeoutId !== undefined
+            ) {
+                GLib.source_remove(this._cursorHideTimeoutId);
+                this._cursorHideTimeoutId = null;
+            }
+        }
+
+        _onCursorActivity() {
+            if (this._closing) return;
+
+            this._restoreCursor();
+
+            if (this._settings?.get_boolean("preview-auto-hide-cursor")) {
+                this._scheduleCursorHide();
+            }
+        }
+
+        _hideCursor() {
+            if (
+                this._closing ||
+                !this._cursorTracker ||
+                !this._settings?.get_boolean("preview-auto-hide-cursor") ||
+                this._cursorVisibilityInhibitedByPreview
+            ) {
+                return;
+            }
+
+            try {
+                if (!this._cursorTracker.get_pointer_visible()) return;
+
+                if (!this._cursorFocusInhibitedByPreview) {
+                    this._cursorSeat.inhibit_unfocus();
+                    this._cursorFocusInhibitedByPreview = true;
+                }
+
+                this._cursorTracker.inhibit_cursor_visibility();
+                this._cursorVisibilityInhibitedByPreview = true;
+            } catch (error) {
+                this._restoreCursor();
+                logError(error, "Media Label: не вдалося приховати курсор");
+            }
+        }
+
+        _restoreCursor() {
+            if (
+                this._cursorVisibilityInhibitedByPreview &&
+                this._cursorTracker
+            ) {
+                try {
+                    if (!this._cursorTracker.get_pointer_visible())
+                        this._cursorTracker.uninhibit_cursor_visibility();
+                } catch (e) {}
+                this._cursorVisibilityInhibitedByPreview = false;
+            }
+
+            if (this._cursorFocusInhibitedByPreview && this._cursorSeat) {
+                try {
+                    this._cursorSeat.uninhibit_unfocus();
+                } catch (e) {}
+                this._cursorFocusInhibitedByPreview = false;
+            }
+        }
+
+        _cleanupCursorAutoHide() {
+            this._clearCursorHideTimeout();
+            this._restoreCursor();
+
+            if (this._cursorTracker && this._cursorPositionChangedId) {
+                try {
+                    this._cursorTracker.disconnect(
+                        this._cursorPositionChangedId,
+                    );
+                } catch (e) {}
+                this._cursorPositionChangedId = 0;
+            }
+
+            if (this._settings && this._cursorAutoHideChangedId) {
+                try {
+                    this._settings.disconnect(this._cursorAutoHideChangedId);
+                } catch (e) {}
+                this._cursorAutoHideChangedId = 0;
+            }
+
+            if (this._settings && this._cursorHideDelayChangedId) {
+                try {
+                    this._settings.disconnect(this._cursorHideDelayChangedId);
+                } catch (e) {}
+                this._cursorHideDelayChangedId = 0;
+            }
+
+            this._cursorTracker = null;
+            this._cursorSeat = null;
+        }
 
         _applyBackgroundColor() {
             if (!this._background) return;
@@ -675,6 +895,8 @@ export const ArtPreview = GObject.registerClass(
         close() {
             if (this._closing) return;
             this._closing = true;
+            this._clearCursorHideTimeout();
+            this._restoreCursor();
 
             if (this._autocloseId) {
                 GLib.source_remove(this._autocloseId);
@@ -704,34 +926,33 @@ export const ArtPreview = GObject.registerClass(
         }
 
         destroy() {
-
-            // MEDIA_LABEL_ALT_OVERVIEW_EFFECTS_CLEANUP
+            this._cleanupCursorAutoHide();
 
             if (this._settings && this._previewBlurRadiusChangedId) {
-
                 this._settings.disconnect(this._previewBlurRadiusChangedId);
 
                 this._previewBlurRadiusChangedId = 0;
-
             }
 
             if (this._settings && this._previewGrainStrengthChangedId) {
-
                 this._settings.disconnect(this._previewGrainStrengthChangedId);
 
                 this._previewGrainStrengthChangedId = 0;
-
             }
             if (this._previewBackgroundModeChangedId && this._settings) {
                 this._settings.disconnect(this._previewBackgroundModeChangedId);
                 this._previewBackgroundModeChangedId = 0;
             }
             if (this._previewBackgroundOpacityChangedId && this._settings) {
-                this._settings.disconnect(this._previewBackgroundOpacityChangedId);
+                this._settings.disconnect(
+                    this._previewBackgroundOpacityChangedId,
+                );
                 this._previewBackgroundOpacityChangedId = 0;
             }
             if (this._systemThemeSettings && this._systemThemeChangedId) {
-                this._systemThemeSettings.disconnect(this._systemThemeChangedId);
+                this._systemThemeSettings.disconnect(
+                    this._systemThemeChangedId,
+                );
                 this._systemThemeChangedId = 0;
             }
             this._systemThemeSettings = null;
@@ -758,6 +979,27 @@ export const ArtPreview = GObject.registerClass(
             if (this._autocloseId) {
                 GLib.source_remove(this._autocloseId);
             }
+
+            if (this._panelBoxActor) {
+                const panelBox = this._panelBoxActor;
+
+                if (this._panelBoxVisibilityGuardId) {
+                    try {
+                        panelBox.disconnect(this._panelBoxVisibilityGuardId);
+                    } catch (e) {}
+                    this._panelBoxVisibilityGuardId = 0;
+                }
+
+                try {
+                    panelBox.visible = Boolean(this._panelBoxDesiredVisible);
+                } catch (e) {}
+
+                this._panelBoxActor = null;
+            }
+
+            this._panelBoxDesiredVisible = null;
+            this._panelBoxGuardChanging = false;
+
             super.destroy();
         }
     },

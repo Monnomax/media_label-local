@@ -565,7 +565,7 @@ export default class MprisLabelPreferences extends ExtensionPreferences {
         animGroup.add(animRow);
 
         const showRow = new Adw.ActionRow({
-            title: "Тривалість появи (ms)",
+            title: "Тривалість появи",
         });
         const showButton = createScrollButton(
             0,
@@ -594,7 +594,7 @@ export default class MprisLabelPreferences extends ExtensionPreferences {
         animGroup.add(showRow);
 
         const hideRow = new Adw.ActionRow({
-            title: "Тривалість приховування (ms)",
+            title: "Тривалість приховування",
         });
         const hideButton = createScrollButton(
             0,
@@ -654,7 +654,7 @@ export default class MprisLabelPreferences extends ExtensionPreferences {
         });
 
         const autocloseGroup = new Adw.PreferencesGroup({
-            title: "Налаштування автоприховування",
+            title: "Автоприховування прев'ю",
         });
         previewPage.add(autocloseGroup);
 
@@ -670,7 +670,7 @@ export default class MprisLabelPreferences extends ExtensionPreferences {
         autocloseGroup.add(autocloseRow);
 
         const delayRow = new Adw.ActionRow({
-            title: "Затримка перед приховуванням (sec)",
+            title: "Затримка перед приховуванням",
         });
         const delayButton = createNumericButton("preview-autoclose-delay", {
             lower: 1,
@@ -679,6 +679,43 @@ export default class MprisLabelPreferences extends ExtensionPreferences {
         });
         delayRow.add_suffix(delayButton);
         autocloseGroup.add(delayRow);
+
+        const cursorGroup = new Adw.PreferencesGroup({
+            title: "Автоприховування курсору",
+        });
+        previewPage.add(cursorGroup);
+
+        const cursorAutoHideRow = new Adw.SwitchRow({
+            title: "Увімкнути автоприховування",
+        });
+        settings.bind(
+            "preview-auto-hide-cursor",
+            cursorAutoHideRow,
+            "active",
+            Gio.SettingsBindFlags.DEFAULT,
+        );
+        cursorGroup.add(cursorAutoHideRow);
+
+        const cursorDelayRow = new Adw.ActionRow({
+            title: "Затримка перед приховуванням",
+        });
+        const cursorDelayButton = createNumericButton(
+            "preview-cursor-hide-delay",
+            {
+                lower: 100,
+                upper: 3000,
+                step_increment: 50,
+            },
+        );
+        cursorDelayRow.add_suffix(cursorDelayButton);
+        cursorDelayRow.activatable_widget = cursorDelayButton;
+        settings.bind(
+            "preview-auto-hide-cursor",
+            cursorDelayRow,
+            "sensitive",
+            Gio.SettingsBindFlags.DEFAULT,
+        );
+        cursorGroup.add(cursorDelayRow);
 
         const previewEffectsGroup = new Adw.PreferencesGroup({
             title: "Ефекти тла",
