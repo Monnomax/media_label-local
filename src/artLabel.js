@@ -72,7 +72,7 @@ export const CairoRoundedArt = GObject.registerClass(
                 return Clutter.EVENT_STOP;
             });
 
-            this.connect("scroll-event", () => Clutter.EVENT_STOP);
+            this.connect("scroll-event", () => Clutter.EVENT_PROPAGATE);
 
             this.connect("destroy", () => {
                 this._isDestroyed = true;

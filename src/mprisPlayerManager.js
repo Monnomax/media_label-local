@@ -4,6 +4,7 @@ import Shell from "gi://Shell";
 import { matchesFocusedApplication } from "./focusedPlayerMatcher.js";
 import { MPRIS_INTERFACE, DBUS_INTERFACE } from "./dbusInterfaces.js";
 import { ExclusivePlaybackController } from "./exclusivePlaybackController.js";
+import { MprisSeekQueue } from "./mprisSeekQueue.js";
 
 export class MprisPlayerManager {
     constructor(settings, delegate) {
@@ -19,6 +20,36 @@ export class MprisPlayerManager {
             this._players,
             (address, method) => this._sendPlaybackCommand(address, method),
         );
+        this._seekQueue = new MprisSeekQueue({
+            sendSeek: (address, offsetUs) =>
+                this._sendSeekCommand(address, offsetUs),
+            isTargetCurrent: (address, trackKey) => {
+                const entry = this._players.get(address);
+                const activeTrackKey = this._delegate.getActiveTrackKey
+                    ? this._delegate.getActiveTrackKey()
+                    : null;
+
+                return (
+                    !this._isDestroyed &&
+                    this._delegate.getActiveAddress() === address &&
+                    activeTrackKey === trackKey &&
+                    entry?.proxy?.CanSeek === true
+                );
+            },
+            schedule: (callback, delayMs) =>
+                GLib.timeout_add(
+                    GLib.PRIORITY_DEFAULT,
+                    delayMs,
+                    () => {
+                        callback();
+                        return GLib.SOURCE_REMOVE;
+                    },
+                ),
+            cancel: (sourceId) => GLib.source_remove(sourceId),
+            debounceMs: 100,
+            onError: (error) => log(`MPRIS Seek error: ${error.message}`),
+        });
+
         this._exclusivePlaybackSettingsId = this._settings.connect(
             "changed::exclusive-playback",
             () => {
@@ -271,6 +302,30 @@ export class MprisPlayerManager {
         });
     }
 
+    _sendSeekCommand(address, offsetUs) {
+        return new Promise((resolve, reject) => {
+            Gio.DBus.session.call(
+                address,
+                "/org/mpris/MediaPlayer2",
+                "org.mpris.MediaPlayer2.Player",
+                "Seek",
+                new GLib.Variant("(x)", [offsetUs]),
+                null,
+                Gio.DBusCallFlags.NONE,
+                5000,
+                null,
+                (connection, result) => {
+                    try {
+                        connection.call_finish(result);
+                        resolve();
+                    } catch (error) {
+                        reject(error);
+                    }
+                },
+            );
+        });
+    }
+
     _activate(address) {
         const entry = this._players.get(address);
         if (!entry || !entry.proxy) return;
@@ -347,21 +402,17 @@ export class MprisPlayerManager {
         );
     }
 
-    seek(address, offsetUs) {
-        if (!address) return;
+    seek(address, offsetUs, trackKey = null) {
+        if (!address) return false;
 
-        Gio.DBus.session.call(
-            address,
-            "/org/mpris/MediaPlayer2",
-            "org.mpris.MediaPlayer2.Player",
-            "Seek",
-            new GLib.Variant("(x)", [offsetUs]),
-            null,
-            Gio.DBusCallFlags.NONE,
-            -1,
-            null,
-            null,
-        );
+        const entry = this._players.get(address);
+        if (!entry?.proxy || entry.proxy.CanSeek !== true) return false;
+
+        return this._seekQueue.enqueue(address, offsetUs, trackKey);
+    }
+
+    cancelPendingSeek() {
+        this._seekQueue?.cancelPending();
     }
 
     async getPosition(address) {
@@ -394,6 +445,8 @@ export class MprisPlayerManager {
     destroy() {
         if (this._isDestroyed) return;
         this._isDestroyed = true;
+        this._seekQueue?.destroy();
+        this._seekQueue = null;
 
         if (this._focusSyncIdleId) {
             GLib.source_remove(this._focusSyncIdleId);

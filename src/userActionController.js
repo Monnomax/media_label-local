@@ -72,6 +72,10 @@ export function mprisCall(method) {
 }
 
 export function mprisSeek(offsetUs) {
-    if (!this._playerProxy || !this._currentPlayerAddress) return;
-    this._playerManager.seek(this._currentPlayerAddress, offsetUs);
+    if (!this._playerProxy || !this._currentPlayerAddress) return false;
+    return this._playerManager.seek(
+        this._currentPlayerAddress,
+        offsetUs,
+        this._currentTrackKey,
+    );
 }

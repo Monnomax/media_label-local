@@ -28,6 +28,7 @@ export function updateMetadata() {
             this._currentTrackKey !== null &&
             trackKey !== this._currentTrackKey
         ) {
+            this._playerManager?.cancelPendingSeek();
             this._resetSeekState();
             this._panelProgressPosition = 0;
         }

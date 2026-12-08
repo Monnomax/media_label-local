@@ -2,6 +2,7 @@ export function setActivePlayer(address, proxy) {
     if (this._isDestroyed) return;
 
     if (this._currentPlayerAddress !== address) {
+        this._playerManager?.cancelPendingSeek();
         this._resetSeekState();
         this._panelProgressPosition = 0;
         this._currentTrackKey = null;

@@ -203,15 +203,9 @@ export const MediaPlayerIndicator = GObject.registerClass(
                 },
             );
 
-            this._buttonStack.connect("scroll-event", (_actor, event) => {
-                const direction = event.get_scroll_direction();
-                if (direction === Clutter.ScrollDirection.UP) {
-                    this._handleSeekScroll(5_000_000);
-                } else if (direction === Clutter.ScrollDirection.DOWN) {
-                    this._handleSeekScroll(-5_000_000);
-                }
-                return Clutter.EVENT_STOP;
-            });
+            this._buttonStack.connect("scroll-event", (_actor, event) =>
+                this._handlePanelScroll(event),
+            );
 
             this._heightNotifyId = this.connect("notify::height", () => {
                 if (this.albumArt) this.albumArt.setTargetHeight(this.height);
@@ -251,6 +245,7 @@ export const MediaPlayerIndicator = GObject.registerClass(
 
             this._playerManager = new MprisPlayerManager(this._settings, {
                 getActiveAddress: () => this._currentPlayerAddress,
+                getActiveTrackKey: () => this._currentTrackKey,
                 activatePlayer: (address, proxy) =>
                     this._setActivePlayer(address, proxy),
                 refreshVisibility: () => this._updateVisibility(),

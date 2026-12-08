@@ -1,20 +1,24 @@
 import Clutter from "gi://Clutter";
-import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import { calculateSeekPosition } from "./seekUtils.js";
 
 export class SeekController {
     constructor(indicator) {
         this._indicator = indicator;
+        this._positionSyncRequestId = 0;
+        this._positionSyncInFlight = false;
+        this._pendingPositionOffsetUs = 0;
     }
 
     handleSeekScroll(offsetUs) {
         const indicator = this._indicator;
         if (indicator._isDestroyed || !indicator._currentPlayerAddress) return;
-
-        indicator._mprisSeek(offsetUs);
+        if (!indicator._mprisSeek(offsetUs)) return;
 
         if (!indicator._seekActive) this.enterSeekMode();
+
+        if (indicator._seekPositionUnknown)
+            this._pendingPositionOffsetUs += offsetUs;
 
         indicator._seekPosition = calculateSeekPosition(
             indicator._seekPosition,
@@ -34,17 +38,21 @@ export class SeekController {
 
         this.resetSeekHideTimer();
 
-        if (indicator._seekPositionUnknown) {
-            indicator._seekPositionUnknown = false;
+        if (indicator._seekPositionUnknown)
             this.syncSeekPosition(indicator._currentPlayerAddress);
-        }
     }
 
     enterSeekMode() {
         const indicator = this._indicator;
         indicator._seekActive = true;
         indicator._seekPositionUnknown = true;
-        indicator._seekPosition = 0;
+        this._positionSyncRequestId++;
+        this._positionSyncInFlight = false;
+        this._pendingPositionOffsetUs = 0;
+        indicator._seekPosition = Math.max(
+            0,
+            Number(indicator._panelProgressPosition) || 0,
+        );
 
         indicator.seekOverlay.setColors(
             indicator._palette ? indicator._palette.background : null,
@@ -72,6 +80,9 @@ export class SeekController {
         const indicator = this._indicator;
         if (!indicator._seekActive) return;
         indicator._seekActive = false;
+        this._positionSyncRequestId++;
+        this._positionSyncInFlight = false;
+        this._pendingPositionOffsetUs = 0;
         indicator._pollPanelProgress();
 
         indicator.trackLabel.restoreNaturalWidth();
@@ -102,8 +113,12 @@ export class SeekController {
             indicator._seekHideTimeoutId = null;
         }
         indicator._seekActive = false;
+        this._positionSyncRequestId++;
+        this._positionSyncInFlight = false;
+        this._pendingPositionOffsetUs = 0;
         indicator._seekPositionUnknown = true;
         indicator._seekPosition = 0;
+        indicator._playerManager?.cancelPendingSeek();
 
         if (indicator.seekOverlay) {
             indicator.seekOverlay.remove_all_transitions();
@@ -151,45 +166,59 @@ export class SeekController {
 
     async syncSeekPosition(address) {
         const indicator = this._indicator;
+        if (this._positionSyncInFlight) return;
+
+        const requestId = ++this._positionSyncRequestId;
+        const trackKey = indicator._currentTrackKey;
+        this._positionSyncInFlight = true;
+
         try {
-            const result = await Gio.DBus.session.call(
-                address,
-                "/org/mpris/MediaPlayer2",
-                "org.freedesktop.DBus.Properties",
-                "Get",
-                new GLib.Variant("(ss)", [
-                    "org.mpris.MediaPlayer2.Player",
-                    "Position",
-                ]),
-                null,
-                Gio.DBusCallFlags.NONE,
-                -1,
-                null,
-            );
+            const position = await indicator._playerManager.getPosition(address);
 
             if (
+                this._positionSyncRequestId !== requestId ||
                 indicator._isDestroyed ||
                 !indicator._seekActive ||
-                indicator._currentPlayerAddress !== address
+                indicator._currentPlayerAddress !== address ||
+                indicator._currentTrackKey !== trackKey
             )
                 return;
 
-            if (result) {
-                const [variant] = result.recursiveUnpack();
-                indicator._seekPosition = Number(variant) || 0;
-                indicator._panelProgressPosition = indicator._seekPosition;
-                indicator._updatePanelProgressFill(
-                    indicator._panelProgressPosition,
-                    indicator._seekLength,
-                );
-                indicator.seekOverlay.updateProgress(
-                    indicator._seekPosition,
-                    indicator._seekLength || 0,
-                );
-                this.syncSeekWidth();
+            if (position === null || !Number.isFinite(Number(position))) {
+                // Keep the optimistic position based on the last known panel
+                // position; do not repeatedly overwrite it with stale data.
+                indicator._seekPositionUnknown = false;
+                this._pendingPositionOffsetUs = 0;
+                return;
             }
+
+            const pendingOffsetUs = this._pendingPositionOffsetUs;
+            this._pendingPositionOffsetUs = 0;
+            indicator._seekPositionUnknown = false;
+            indicator._seekPosition = calculateSeekPosition(
+                Number(position),
+                pendingOffsetUs,
+                indicator._seekLength || 0,
+            );
+            indicator._panelProgressPosition = indicator._seekPosition;
+            indicator._updatePanelProgressFill(
+                indicator._panelProgressPosition,
+                indicator._seekLength,
+            );
+            indicator.seekOverlay.updateProgress(
+                indicator._seekPosition,
+                indicator._seekLength || 0,
+            );
+            this.syncSeekWidth();
         } catch (e) {
+            if (this._positionSyncRequestId === requestId) {
+                indicator._seekPositionUnknown = false;
+                this._pendingPositionOffsetUs = 0;
+            }
             log(`MPRIS Position query error: ${e.message}`);
+        } finally {
+            if (this._positionSyncRequestId === requestId)
+                this._positionSyncInFlight = false;
         }
     }
 }
