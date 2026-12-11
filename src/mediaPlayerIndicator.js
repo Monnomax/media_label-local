@@ -30,6 +30,7 @@ import {
 import {
     handlePanelButtonPress,
     handlePanelButtonRelease,
+    cancelPanelButtonGesture,
     handlePanelScroll,
     mprisCall,
     mprisSeek,
@@ -143,10 +144,7 @@ export const MediaPlayerIndicator = GObject.registerClass(
                     this._updateBackground();
                 }
 
-                if (this._longPressTimeoutId) {
-                    GLib.source_remove(this._longPressTimeoutId);
-                    this._longPressTimeoutId = null;
-                }
+                this._cancelPanelButtonGesture();
 
                 if (this._seekActive) {
                     if (this._seekHideTimeoutId) {
@@ -157,52 +155,18 @@ export const MediaPlayerIndicator = GObject.registerClass(
                 }
             });
 
-            this._buttonStack.connect("button-press-event", (_actor, event) => {
-                this._visualState = "pressed";
-                this._syncThemeButtonPseudoClasses();
-                this._updateBackground();
-
-                if (event.get_button() === Clutter.BUTTON_PRIMARY) {
-                    if (this._longPressTimeoutId)
-                        GLib.source_remove(this._longPressTimeoutId);
-                    this._longPressTimeoutId = GLib.timeout_add(
-                        GLib.PRIORITY_DEFAULT,
-                        500,
-                        () => {
-                            this._longPressTimeoutId = null;
-                            if (!this._isDestroyed) this.menu.toggle();
-                            return GLib.SOURCE_REMOVE;
-                        },
-                    );
-                }
-                return Clutter.EVENT_STOP;
-            });
-
-            this._buttonStack.connect(
-                "button-release-event",
-                (_actor, event) => {
-                    if (!this.menu.isOpen) {
-                        this._visualState = "hover";
-                        this._syncThemeButtonPseudoClasses();
-                        this._updateBackground();
-                    }
-
-                    const button = event.get_button();
-                    if (button === Clutter.BUTTON_PRIMARY) {
-                        if (this._longPressTimeoutId) {
-                            GLib.source_remove(this._longPressTimeoutId);
-                            this._longPressTimeoutId = null;
-                            this._mprisCall("Previous");
-                        }
-                    } else if (button === Clutter.BUTTON_SECONDARY) {
-                        this._mprisCall("Next");
-                    } else if (button === Clutter.BUTTON_MIDDLE) {
-                        this._mprisCall("PlayPause");
-                    }
-                    return Clutter.EVENT_STOP;
-                },
+            // Handle pointer input on the complete button surface. Child-only
+            // handlers leave the vertical space around the track title uncovered,
+            // allowing PanelMenu.Button to interpret those clicks as menu toggles.
+            this._buttonStack.connect("button-press-event", (_actor, event) =>
+                this._handlePanelButtonPress(
+                    event,
+                    this._getPanelButtonArea(event),
+                ),
             );
-
+            this._buttonStack.connect("button-release-event", (_actor, event) =>
+                this._handlePanelButtonRelease(event),
+            );
             this._buttonStack.connect("scroll-event", (_actor, event) =>
                 this._handlePanelScroll(event),
             );
@@ -270,12 +234,41 @@ export const MediaPlayerIndicator = GObject.registerClass(
             this.visible = false;
         }
 
-        _handlePanelButtonPress(event) {
-            return handlePanelButtonPress.call(this, event, Clutter, GLib);
+        _getPanelButtonArea(event) {
+            if (!this.albumArt || this.albumArt.width <= 0 || this.albumArt.height <= 0)
+                return "text";
+
+            const [stageX, stageY] = event.get_coords();
+            const [success, localX, localY] = this.albumArt.transform_stage_point(
+                stageX,
+                stageY,
+            );
+
+            return success &&
+                localX >= 0 &&
+                localY >= 0 &&
+                localX < this.albumArt.width &&
+                localY < this.albumArt.height
+                ? "art"
+                : "text";
+        }
+
+        _handlePanelButtonPress(event, area) {
+            return handlePanelButtonPress.call(
+                this,
+                event,
+                Clutter,
+                GLib,
+                area,
+            );
         }
 
         _handlePanelButtonRelease(event) {
             return handlePanelButtonRelease.call(this, event, Clutter, GLib);
+        }
+
+        _cancelPanelButtonGesture(area = null) {
+            return cancelPanelButtonGesture.call(this, area, GLib);
         }
 
         _handlePanelScroll(event) {
@@ -374,10 +367,8 @@ export const MediaPlayerIndicator = GObject.registerClass(
 
         destroy() {
             this._isDestroyed = true;
-            if (this._longPressTimeoutId) {
-                GLib.source_remove(this._longPressTimeoutId);
-                this._longPressTimeoutId = null;
-            }
+            this._cancelPanelButtonGesture();
+            this._pointerGesture = null;
             if (this._seekHideTimeoutId) {
                 GLib.source_remove(this._seekHideTimeoutId);
                 this._seekHideTimeoutId = null;

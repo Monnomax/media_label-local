@@ -16,7 +16,7 @@ export const TrackLabel = GObject.registerClass(
                 clip_to_allocation: true,
                 y_align: Clutter.ActorAlign.CENTER,
                 x_align: Clutter.ActorAlign.START,
-                reactive: false,
+                reactive: true,
                 can_focus: false,
             });
 

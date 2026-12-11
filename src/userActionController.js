@@ -1,24 +1,83 @@
-export function handlePanelButtonPress(event, Clutter, GLib) {
+const LONG_PRESS_DURATION_MS = 500;
+
+function clearGestureTimeout(indicator, GLib, gesture) {
+    if (gesture?.timeoutId) {
+        GLib.source_remove(gesture.timeoutId);
+        if (indicator._longPressTimeoutId === gesture.timeoutId)
+            indicator._longPressTimeoutId = null;
+        gesture.timeoutId = 0;
+    }
+}
+
+export function cancelPanelButtonGesture(area, GLib) {
+    const gesture = this._pointerGesture;
+    if (!gesture || (area && gesture.area !== area)) return;
+
+    gesture.cancelled = true;
+    clearGestureTimeout(this, GLib, gesture);
+}
+
+export function handlePanelButtonPress(event, Clutter, GLib, area) {
     if (this._isDestroyed) return Clutter.EVENT_STOP;
+
+    const button = event.get_button();
+    if (
+        button !== Clutter.BUTTON_PRIMARY &&
+        button !== Clutter.BUTTON_SECONDARY &&
+        button !== Clutter.BUTTON_MIDDLE
+    ) {
+        return Clutter.EVENT_STOP;
+    }
+
+    if (this._pointerGesture)
+        clearGestureTimeout(this, GLib, this._pointerGesture);
+
+    const gesture = {
+        button,
+        area,
+        consumed: false,
+        cancelled: false,
+        timeoutId: 0,
+    };
+    this._pointerGesture = gesture;
 
     this._visualState = "pressed";
     this._syncThemeButtonPseudoClasses();
     this._updateBackground();
 
-    const button = event.get_button();
-    if (button === Clutter.BUTTON_PRIMARY) {
-        if (this._longPressTimeoutId)
-            GLib.source_remove(this._longPressTimeoutId);
+    const opensArtworkPreview =
+        button === Clutter.BUTTON_PRIMARY && area === "art";
+    const opensMetadataPopup =
+        button === Clutter.BUTTON_PRIMARY && area === "text";
 
-        this._longPressTimeoutId = GLib.timeout_add(
+    if (opensArtworkPreview || opensMetadataPopup) {
+        gesture.timeoutId = GLib.timeout_add(
             GLib.PRIORITY_DEFAULT,
-            500,
+            LONG_PRESS_DURATION_MS,
             () => {
+                if (
+                    this._pointerGesture !== gesture ||
+                    gesture.cancelled ||
+                    this._isDestroyed
+                ) {
+                    return GLib.SOURCE_REMOVE;
+                }
+
+                gesture.timeoutId = 0;
+                gesture.consumed = true;
+                this._pointerGesture = null;
                 this._longPressTimeoutId = null;
-                if (!this._isDestroyed) this.menu.toggle();
+
+                if (opensArtworkPreview) {
+                    this.albumArt?.openPreview?.();
+                } else if (!this.menu.isOpen) {
+                    this.menu.toggle();
+                }
+
                 return GLib.SOURCE_REMOVE;
             },
         );
+        this._longPressTimeoutId = gesture.timeoutId;
     }
 
     return Clutter.EVENT_STOP;
@@ -34,12 +93,23 @@ export function handlePanelButtonRelease(event, Clutter, GLib) {
     }
 
     const button = event.get_button();
-    if (button === Clutter.BUTTON_PRIMARY) {
-        if (this._longPressTimeoutId) {
-            GLib.source_remove(this._longPressTimeoutId);
-            this._longPressTimeoutId = null;
-            this._mprisCall("Previous");
+    const gesture = this._pointerGesture;
+
+    if (!gesture || gesture.button !== button) {
+        if (gesture) {
+            clearGestureTimeout(this, GLib, gesture);
+            this._pointerGesture = null;
         }
+        return Clutter.EVENT_STOP;
+    }
+
+    clearGestureTimeout(this, GLib, gesture);
+    this._pointerGesture = null;
+
+    if (gesture.cancelled || gesture.consumed) return Clutter.EVENT_STOP;
+
+    if (button === Clutter.BUTTON_PRIMARY) {
+        this._mprisCall("Previous");
     } else if (button === Clutter.BUTTON_SECONDARY) {
         this._mprisCall("Next");
     } else if (button === Clutter.BUTTON_MIDDLE) {

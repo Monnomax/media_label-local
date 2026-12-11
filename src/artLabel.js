@@ -43,41 +43,39 @@ export const CairoRoundedArt = GObject.registerClass(
             this._crossfadeTimerId = null;
             this._crossfadeDuration = 400;
 
-            this.connect("button-press-event", () => Clutter.EVENT_STOP);
-
-            this.connect("button-release-event", (_actor, event) => {
-                if (
-                    event.get_button() === Clutter.BUTTON_PRIMARY &&
-                    this._indicator &&
-                    this._indicator._currentArtUrl
-                ) {
-                    const indicator = this._indicator;
-                    const mprisArtUrl = indicator._currentArtUrl;
-                    const settings = indicator._settings;
-
-                    const openPreview = (url) => {
-                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
-                            new ArtPreview(url, settings);
-                            return GLib.SOURCE_REMOVE;
-                        });
-                    };
-
-                    resolvePreviewArtworkUrl(
-                        indicator,
-                        mprisArtUrl,
-                        openPreview,
-                    );
-                }
-
-                return Clutter.EVENT_STOP;
-            });
-
             this.connect("scroll-event", () => Clutter.EVENT_PROPAGATE);
 
             this.connect("destroy", () => {
                 this._isDestroyed = true;
                 this._stopCrossfadeTimer();
             });
+        }
+
+        openPreview() {
+            const indicator = this._indicator;
+            const mprisArtUrl = indicator?._currentArtUrl;
+            if (
+                this._isDestroyed ||
+                !indicator ||
+                indicator._isDestroyed ||
+                !mprisArtUrl
+            ) {
+                return;
+            }
+
+            const settings = indicator._settings;
+            const openPreview = (url) => {
+                if (!url || this._isDestroyed || indicator._isDestroyed)
+                    return;
+
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+                    if (!this._isDestroyed && !indicator._isDestroyed)
+                        new ArtPreview(url, settings);
+                    return GLib.SOURCE_REMOVE;
+                });
+            };
+
+            resolvePreviewArtworkUrl(indicator, mprisArtUrl, openPreview);
         }
 
         vfunc_get_preferred_width(forHeight) {
